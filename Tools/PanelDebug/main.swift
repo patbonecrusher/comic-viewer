@@ -1,5 +1,5 @@
 // Draws the detected panels over pages of a comic, for tuning PanelDetector.
-//   swift run PanelDebug <comic> <output-dir> [first-page] [count] [rtl]
+//   swift run PanelDebug <comic> <output-dir> [first-page] [count] [rtl] [learned]
 import AppKit
 import ComicCore
 
@@ -11,11 +11,12 @@ try FileManager.default.createDirectory(at: output, withIntermediateDirectories:
 let first = args.count > 3 ? max(1, Int(args[3]) ?? 1) : 1
 let count = args.count > 4 ? Int(args[4]) ?? book.pageCount : book.pageCount
 let direction: ReadingDirection = args.contains("rtl") ? .rightToLeft : .leftToRight
+let method: PanelDetector.Method = args.contains("learned") ? .learned : .gutters
 
 for page in (first - 1)..<min(book.pageCount, first - 1 + count) {
     let image = try book.image(at: page, maxPixelSize: 4096)     // exactly what the reader hands the detector
     let started = Date()
-    let panels = PanelDetector.detect(in: image, direction: direction)
+    let panels = PanelDetector.detect(in: image, direction: direction, method: method)
     let ms = Int(Date().timeIntervalSince(started) * 1000)
     let w = CGFloat(image.width), h = CGFloat(image.height)
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: image.width, pixelsHigh: image.height, bitsPerSample: 8, samplesPerPixel: 4,

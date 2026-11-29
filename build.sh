@@ -69,6 +69,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/ComicViewer" "$APP/Contents/MacOS/ComicViewer"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+cp -R Resources/PanelModel.mlmodelc "$APP/Contents/Resources/PanelModel.mlmodelc"     # the trained panel finder
 
 ICONSET="$BUILD_DIR/AppIcon.iconset"
 rm -rf "$ICONSET"

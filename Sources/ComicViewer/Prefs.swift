@@ -65,6 +65,18 @@ enum Prefs {
     static var wholePageBeforePanels: Bool { UserDefaults.standard.bool(forKey: pageBeforePanels) }
     static var wholePageAfterPanels: Bool { UserDefaults.standard.bool(forKey: pageAfterPanels) }
 
+    /// Trying out the trained panel finder against the one that looks for gutters.
+    static let learnedPanels = "learnedPanels"
+    static var panelMethod: PanelDetector.Method { UserDefaults.standard.bool(forKey: learnedPanels) ? .learned : .gutters }
+
+    /// Asking Claude for a page's panels, with the reader's own API key (kept in the keychain, see `ClaudeKey`).
+    /// Whether a key is in the keychain, so views can tell without reading the keychain each time they draw.
+    static let claudeKeySet = "claudeKeySet"
+    static let claudeModel = "claudeModel"
+    static var claudePanelModel: ClaudePanelReader.Model {
+        ClaudePanelReader.Model(rawValue: UserDefaults.standard.string(forKey: claudeModel) ?? "") ?? .haiku
+    }
+
     static let showStatusBar = "showStatusBar"
     static let showThumbnails = "showThumbnails"
     static let layout = "defaultLayout"
@@ -73,6 +85,7 @@ enum Prefs {
     static let background = "readerBackground"
 
     static func registerDefaults() {
+        UserDefaults.standard.set(ClaudeKey.stored != nil, forKey: claudeKeySet)
         UserDefaults.standard.register(defaults: [
             showStatusBar: true,
             showThumbnails: false,

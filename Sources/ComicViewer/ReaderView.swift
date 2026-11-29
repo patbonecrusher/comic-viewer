@@ -57,6 +57,18 @@ struct ReaderView: View {
             } else {
                 Spacer()
             }
+            if let source = model.currentPages.compactMap(model.panelSource(of:)).min(by: { $0 == .hand && $1 != .hand }) {
+                Label(source == .hand ? "Panels set by hand" : "Panels read by Claude", systemImage: source.symbol)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .help("This page’s panels were saved, not detected. Detect in Edit Panels discards them.")
+            }
+            if model.pagesBeingRead > 0 {
+                ProgressView().controlSize(.small)
+                Text("Claude is reading the panels…").font(.callout).foregroundStyle(.secondary)
+            } else if let notice = model.panelNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 360).help(notice)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 5)
         .background(.bar)
@@ -111,9 +123,14 @@ struct ReaderView: View {
     }
 }
 
+private extension PanelSource {
+    var symbol: String { self == .hand ? "hand.draw.fill" : "sparkles" }
+}
+
 /// The list beside the page while editing panels: reading order, reordering and the page-level actions.
 private struct PanelEditorSidebar: View {
     @Bindable var model: ReaderModel
+    @AppStorage(Prefs.claudeKeySet) private var claudeKeySet = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -152,8 +169,12 @@ private struct PanelEditorSidebar: View {
             Divider()
             VStack(spacing: 8) {
                 HStack {
-                    Button("Detect Again") { model.redetectPanels() }
-                        .help("Discard changes to this page and find its panels automatically")
+                    Button("Detect") { model.redetectPanels(with: .onDevice) }
+                        .help("Discard changes to this page and find its panels again on this Mac")
+                    Button("Ask Claude") { model.redetectPanels(with: .claude) }
+                        .disabled(!claudeKeySet || model.pagesBeingRead > 0)
+                        .help(claudeKeySet ? "Discard changes to this page and send it to Claude to find its panels. Uses your Anthropic API key."
+                                           : "Add your Anthropic API key in Settings to use this")
                     Button("Clear") { model.removeAllPanels() }
                         .help("Remove all panels, so this page is shown whole")
                         .disabled(model.editPanels.isEmpty)
@@ -188,7 +209,14 @@ private struct ThumbnailStrip: View {
             .onChange(of: model.currentPage) { _, page in
                 withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(page, anchor: .center) }
             }
-            .onAppear { proxy.scrollTo(model.currentPage, anchor: .center) }
+            // The strip lays its cells out lazily, so a jump asked for as it appears lands nowhere when the
+            // page is far down. Ask once it has been laid out, and again in case that took longer.
+            .task {
+                for pause in [0, 50, 250] {
+                    try? await Task.sleep(for: .milliseconds(pause))
+                    proxy.scrollTo(model.currentPage, anchor: .center)
+                }
+            }
         }
     }
 }
@@ -198,6 +226,7 @@ private struct ThumbnailCell: View {
     let page: Int
     let isCurrent: Bool
     @State private var image: CGImage?
+    private var source: PanelSource? { model.panelSource(of: page) }
 
     var body: some View {
         VStack(spacing: 3) {
@@ -211,12 +240,22 @@ private struct ThumbnailCell: View {
             .frame(maxWidth: 110, maxHeight: 165)
             .clipShape(RoundedRectangle(cornerRadius: 3))
             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(isCurrent ? Color.accentColor : .clear, lineWidth: 3))
+            .overlay(alignment: .topTrailing) {
+                if let source {
+                    Image(systemName: source.symbol)
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(source == .hand ? Color.accentColor : Color.orange, in: Circle())
+                        .padding(4)
+                        .help(source == .hand ? "Panels set by hand" : "Panels read by Claude")
+                }
+            }
             Text("\(page + 1)")
                 .font(.caption).monospacedDigit()
                 .foregroundStyle(isCurrent ? .primary : .secondary)
         }
         .contentShape(Rectangle())
-        .accessibilityLabel("Page \(page + 1)")
+        .accessibilityLabel(source == nil ? "Page \(page + 1)" : source == .hand ? "Page \(page + 1), panels set by hand" : "Page \(page + 1), panels read by Claude")
         .task { if image == nil { image = await model.thumbnail(for: page) } }
     }
 }

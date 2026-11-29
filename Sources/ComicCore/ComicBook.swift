@@ -66,7 +66,10 @@ public final class ComicBook: @unchecked Sendable {
         lock.lock(); let loaded = embedded; lock.unlock()
         if let loaded { return loaded }
         var result = EmbeddedPanels()
-        if let data = source.sidecar(named: PanelSidecar.fileName) { result.sidecar = PanelSidecar.decode(data) }
+        if let data = source.sidecar(named: PanelSidecar.fileName) {
+            result.sidecar = PanelSidecar.decode(data)
+            result.sidecarSources = PanelSidecar.decodeSources(data)
+        }
         if let data = source.sidecar(where: { $0.lowercased().hasSuffix(".acbf") }) { result.acbf = ACBFParser.frames(in: data) }
         lock.lock(); embedded = result; lock.unlock()
         return result
@@ -100,14 +103,29 @@ public final class ComicBook: @unchecked Sendable {
         return result
     }
 
-    /// Saves hand-set panels inside the comic, replacing any saved before. Pages are identified by
+    /// Who set the panels of every page that has panels saved by Comic Viewer in the file.
+    public func storedPanelSources() -> [Int: PanelSource] {
+        let stored = loadEmbedded()
+        guard !stored.sidecar.isEmpty else { return [:] }
+        var result: [Int: PanelSource] = [:]
+        for index in 0..<pageCount {
+            let name = source.pageName(at: index)
+            if stored.sidecar[name] != nil { result[index] = stored.sidecarSources[name] ?? .hand }
+        }
+        return result
+    }
+
+    /// Saves hand-set panels inside the comic, replacing any saved before. `sources` names the pages Claude read. Pages are identified by
     /// their file names, so the panels survive pages being added or removed. Rewrites part of the
     /// file; call it off the main thread.
-    public func storePanels(_ pages: [Int: [CGRect]]) throws {
-        var byName: [String: [CGRect]] = [:]
-        for (index, panels) in pages where (0..<pageCount).contains(index) { byName[source.pageName(at: index)] = panels }
-        try source.writeSidecar(named: PanelSidecar.fileName, data: PanelSidecar.encode(byName))
-        lock.lock(); embedded?.sidecar = byName; lock.unlock()
+    public func storePanels(_ pages: [Int: [CGRect]], sources: [Int: PanelSource] = [:]) throws {
+        var byName: [String: [CGRect]] = [:], sourceByName: [String: PanelSource] = [:]
+        for (index, panels) in pages where (0..<pageCount).contains(index) {
+            byName[source.pageName(at: index)] = panels
+            if let who = sources[index], who != .hand { sourceByName[source.pageName(at: index)] = who }
+        }
+        try source.writeSidecar(named: PanelSidecar.fileName, data: PanelSidecar.encode(byName, sources: sourceByName))
+        lock.lock(); embedded?.sidecar = byName; embedded?.sidecarSources = sourceByName; lock.unlock()
     }
 
     /// Decodes a page. Safe to call from any thread.

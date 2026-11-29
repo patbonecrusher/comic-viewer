@@ -5,6 +5,7 @@ struct AppCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.showStatusBar) private var showStatusBar = true
     @AppStorage(Prefs.showThumbnails) private var showThumbnails = false
+    @AppStorage(Prefs.learnedPanels) private var learnedPanels = false
     private var windows: ReaderWindows { .shared }
 
     var body: some Commands {
@@ -54,6 +55,9 @@ struct AppCommands: Commands {
             }
             .disabled(Library.shared.hiddenCount == 0)
             Divider()
+            Button("Export Panels…") { reader?.exportPanels() }
+                .disabled(reader == nil)
+            Divider()
             Button("Show Library") { openWindow(id: "library") }
                 .keyboardShortcut("0")
         }
@@ -68,6 +72,8 @@ struct AppCommands: Commands {
             Toggle("Panel by Panel", isOn: Binding(get: { reader?.panelMode ?? false }, set: { reader?.panelMode = $0 }))
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(reader == nil)
+            Toggle("New Panel Detection (Experimental)", isOn: Binding(get: { learnedPanels }, set: { learnedPanels = $0; reader?.panelMethodChanged() }))
+                .keyboardShortcut("d", modifiers: [.command, .shift])
             Toggle("Edit Panels", isOn: Binding(get: { reader?.isEditingPanels ?? false }, set: { _ in reader?.togglePanelEditing() }))
                 .keyboardShortcut("e")
                 .disabled(reader == nil)

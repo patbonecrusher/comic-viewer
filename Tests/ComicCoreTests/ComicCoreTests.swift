@@ -431,6 +431,12 @@ final class ComicCoreTests: XCTestCase {
         store.setPanelOverride(drawn, bookID: id, page: 1)
         store.setPanelOverride([], bookID: id, page: 2)
         XCTAssertEqual(store.panelOverrides(bookID: id), [1: drawn, 2: []])
+        // Who set them is remembered: by hand unless said otherwise, and a hand edit takes a page back from Claude.
+        store.setPanelOverride(drawn, bookID: id, page: 0, source: .claude)
+        XCTAssertEqual(store.panelSources(bookID: id), [0: .claude, 1: .hand, 2: .hand])
+        store.setPanelOverride(drawn, bookID: id, page: 0)
+        XCTAssertEqual(store.panelSources(bookID: id)[0], .hand)
+        store.setPanelOverride(nil, bookID: id, page: 0)
         store.setPanelOverride(nil, bookID: id, page: 1)
         XCTAssertEqual(store.panelOverrides(bookID: id), [2: []])
 
@@ -459,6 +465,11 @@ final class ComicCoreTests: XCTestCase {
         let reopened = try ComicBook(url: url)
         XCTAssertEqual(reopened.pageCount, 3)
         XCTAssertEqual(reopened.storedPanels(), [1: [drawn[0]]])
+        XCTAssertEqual(reopened.storedPanelSources(), [1: .hand])
+        // Panels Claude read are marked as such in the file.
+        try reopened.storePanels([0: drawn, 1: [drawn[0]]], sources: [0: .claude, 1: .hand])
+        XCTAssertEqual(try ComicBook(url: url).storedPanelSources(), [0: .claude, 1: .hand])
+        try reopened.storePanels([1: [drawn[0]]])
         XCTAssertNil(reopened.embeddedPanels(forPage: 2))
     }
 

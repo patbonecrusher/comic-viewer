@@ -6,6 +6,9 @@
     <true/>
     <key>com.apple.security.files.user-selected.read-write</key>
     <true/>
+    <!-- Only used when the reader turns on "find panels with Claude" and gives an API key: pages go to api.anthropic.com. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
     <!-- Remember recently read comics across launches. -->
     <key>com.apple.security.files.bookmarks.app-scope</key>
     <true/>

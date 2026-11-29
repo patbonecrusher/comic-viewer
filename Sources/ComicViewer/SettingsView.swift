@@ -9,6 +9,12 @@ struct SettingsView: View {
     @AppStorage(Prefs.panelStorage) private var panelStorage = PanelStorage.ask.rawValue
     @AppStorage(Prefs.pageBeforePanels) private var pageBeforePanels = false
     @AppStorage(Prefs.pageAfterPanels) private var pageAfterPanels = false
+    @AppStorage(Prefs.claudeKeySet) private var claudeKeySet = false
+    @AppStorage(Prefs.claudeModel) private var claudeModel = ClaudePanelReader.Model.haiku.rawValue
+    @State private var apiKey = ""
+    @State private var keyStatus: KeyStatus = .unchecked
+
+    private enum KeyStatus: Equatable { case unchecked, checking, accepted, failed(String) }
 
     var body: some View {
         Form {
@@ -39,6 +45,32 @@ struct SettingsView: View {
                 Text("Saving in the comic file adds a small file to a CBZ or folder so your edits travel with the comic. Pages are never changed. CBR and PDF comics can’t be written to; their edits stay in Comic Viewer.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section {
+                SecureField("Anthropic API key", text: $apiKey, prompt: Text("sk-ant-…"))
+                    .onChange(of: apiKey) { _, key in
+                        ClaudeKey.store(key)
+                        claudeKeySet = ClaudeKey.stored != nil
+                        keyStatus = .unchecked
+                    }
+                Picker("Model", selection: $claudeModel) {
+                    ForEach(ClaudePanelReader.Model.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }
+                HStack {
+                    Button("Check Key") { checkKey() }
+                        .disabled(apiKey.trimmingCharacters(in: .whitespaces).isEmpty || keyStatus == .checking)
+                    switch keyStatus {
+                    case .unchecked: EmptyView()
+                    case .checking: ProgressView().controlSize(.small)
+                    case .accepted: Label("Key accepted", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .failed(let why): Label(why, systemImage: "xmark.circle.fill").foregroundStyle(.red).lineLimit(2)
+                    }
+                }
+            } header: {
+                Text("Panels read by Claude")
+            } footer: {
+                Text("Optional. With a key here, the panel editor gets an Ask Claude button next to Detect. Pressing it sends the page on screen to Anthropic with your own API key, which you pay for: roughly a tenth of a cent a page with Haiku, several cents with the larger models. Pages are never sent unless you press it. The answer is saved the same way as panels you set by hand. The key is stored in your keychain.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Appearance") {
                 Picker("Background", selection: $background) {
                     ForEach(ReaderBackground.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
@@ -47,6 +79,23 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: 760)
+        .onAppear {
+            apiKey = ClaudeKey.stored ?? ""
+            claudeKeySet = !apiKey.isEmpty
+        }
+    }
+
+    private func checkKey() {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        keyStatus = .checking
+        Task {
+            do {
+                try await ClaudePanelReader.check(apiKey: key)
+                keyStatus = .accepted
+            } catch {
+                keyStatus = .failed(error.localizedDescription)
+            }
+        }
     }
 }

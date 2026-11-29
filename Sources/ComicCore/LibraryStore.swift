@@ -185,6 +185,10 @@ public final class LibraryStore: @unchecked Sendable {
             // What was read before this existed counts as changed when it was last read.
             try db.execute(sql: "UPDATE book SET progressChangedAt = lastReadAt WHERE lastReadAt IS NOT NULL")
         }
+        migrator.registerMigration("v8-panel-source") { db in
+            // Who set a page's panels: null for the reader, "claude" for panels Claude read.
+            try db.alter(table: "panelOverride") { t in t.add(column: "source", .text) }
+        }
         try migrator.migrate(database)
     }
 
@@ -470,15 +474,27 @@ public final class LibraryStore: @unchecked Sendable {
         return result
     }
 
-    /// Saves hand-drawn panels for a page; nil goes back to automatic detection.
-    public func setPanelOverride(_ panels: [CGRect]?, bookID: Int64, page: Int) {
+    /// Who set the panels of each page that has saved panels.
+    public func panelSources(bookID: Int64) -> [Int: PanelSource] {
+        let rows = (try? database.read { try Row.fetchAll($0, sql: "SELECT page, source FROM panelOverride WHERE bookID = ?", arguments: [bookID]) }) ?? []
+        var result: [Int: PanelSource] = [:]
+        for row in rows {
+            let page: Int = row["page"], source: String? = row["source"]
+            result[page] = source.flatMap(PanelSource.init(rawValue:)) ?? .hand
+        }
+        return result
+    }
+
+    /// Saves the panels set for a page, by hand unless said otherwise; nil goes back to automatic detection.
+    public func setPanelOverride(_ panels: [CGRect]?, bookID: Int64, page: Int, source: PanelSource = .hand) {
         try? database.write { db in
             guard let panels else {
                 return try db.execute(sql: "DELETE FROM panelOverride WHERE bookID = ? AND page = ?", arguments: [bookID, page])
             }
             let values = panels.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] }
             let json = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
-            try db.execute(sql: "INSERT OR REPLACE INTO panelOverride (bookID, page, rects) VALUES (?, ?, ?)", arguments: [bookID, page, json])
+            try db.execute(sql: "INSERT OR REPLACE INTO panelOverride (bookID, page, rects, source) VALUES (?, ?, ?, ?)",
+                           arguments: [bookID, page, json, source == .hand ? nil : source.rawValue])
         }
     }
 

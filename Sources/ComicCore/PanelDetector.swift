@@ -77,7 +77,7 @@ private struct Region: Equatable {
 }
 
 /// The page as 8-bit luminance, top row first.
-private struct GrayPage {
+struct GrayPage {
     let width: Int, height: Int
     let pixels: [UInt8]
 

@@ -45,8 +45,24 @@ final class ReaderModel {
     @ObservationIgnored private var enterAtLastPanel = false
     @ObservationIgnored private var panelCache: [Int: [CGRect]] = [:]
     /// Pages whose panels were drawn by hand (page unit coordinates); these win over detection.
-    @ObservationIgnored private var customPanels: [Int: [CGRect]] = [:]
-    @ObservationIgnored private var editDirty = false
+    private var customPanels: [Int: [CGRect]] = [:]
+    /// Who set each of those pages: the reader, or Claude.
+    private var customSources: [Int: PanelSource] = [:]
+    /// Pages whose panels come from the comic file, where an earlier session's edits were saved, and who set them.
+    private var embeddedSources: [Int: PanelSource] = [:]
+    @ObservationIgnored private var panelTasks: [Int: Task<[CGRect], Never>] = [:]
+    /// How the reader asked for a page's panels to be found again.
+    enum Detector { case onDevice, claude }
+    /// Pages the reader asked to have detected again, and how. Only pages asked for with `.claude` are ever
+    /// sent to Anthropic, never a page just turned to.
+    @ObservationIgnored private var requested: [Int: Detector] = [:]
+    /// Set when Anthropic turns the key down, so the rest of the comic isn't sent for nothing.
+    @ObservationIgnored private var claudeUnavailable = false
+    /// How many pages are with Claude right now.
+    private(set) var pagesBeingRead = 0
+    /// Why Claude's panels are missing for the page on screen, when they are.
+    private(set) var panelNotice: String?
+    private var editDirty = false
     /// Pages whose panels from the file were discarded this session ("Detect Again").
     @ObservationIgnored private var ignoredEmbedded: Set<Int> = []
     @ObservationIgnored private var fileSavePending = false
@@ -74,13 +90,21 @@ final class ReaderModel {
         direction = saved?.direction.flatMap(ReadingDirection.init(rawValue:)) ?? Prefs.defaultDirection
         fit = Prefs.defaultFit
         panelMode = saved?.panelMode ?? false
-        if let id = saved?.id, let store = Library.shared.store { customPanels = store.panelOverrides(bookID: id) }
+        if let id = saved?.id, let store = Library.shared.store {
+            customPanels = store.panelOverrides(bookID: id)
+            customSources = store.panelSources(bookID: id)
+        }
         pageCache.countLimit = 10
         thumbnailCache.countLimit = 600
         spreads = SpreadBuilder.spreads(pageCount: book.pageCount, layout: .single) { _ in false }
         // A finished comic starts over.
         rebuildSpreads(keeping: saved?.finished == true ? 0 : min(saved?.page ?? 0, book.pageCount - 1))
         showCurrent()
+        Task { [weak self] in
+            let pages = await Task.detached(priority: .utility) { book.storedPanelSources() }.value
+            guard let self else { return }
+            embeddedSources = pages.filter { !self.ignoredEmbedded.contains($0.key) }
+        }
         if layout == .double { scanSizes() }
         saveProgress()
     }
@@ -165,6 +189,14 @@ final class ReaderModel {
         if layout == .double { scanSizes() }
     }
 
+    /// The way panels are found was switched: find them again.
+    func panelMethodChanged() {
+        panelCache.removeAll()
+        claudeUnavailable = false
+        panelNotice = nil
+        showCurrent()
+    }
+
     private func directionChanged() {
         commitPanelEdits()
         panelCache.removeAll()      // panel order depends on the reading direction
@@ -206,6 +238,14 @@ final class ReaderModel {
                 images.append(image)
             }
             guard token == generation else { return }
+            // Claude takes seconds, not milliseconds: show the page whole while it reads, then go to the first panel.
+            if panelMode || isEditingPanels, willAskClaude(about: ordered) {
+                pageError = nil
+                panels = []
+                panelIndex = 0
+                updateFocus()
+                display = SpreadDisplay(id: token, images: images)
+            }
             // In panel mode the page and its first panel appear together, so find the panels first.
             let found = panelMode || isEditingPanels ? await spreadPanels(pages: ordered, images: images) : []
             guard token == generation else { return }
@@ -283,27 +323,70 @@ final class ReaderModel {
         focus = PanelFocus(id: focusCounter, rect: panels[panelIndex])
     }
 
+    /// One page's panels in reading order, in page unit coordinates: drawn by hand, else found once and remembered.
+    private func pagePanels(_ page: Int, image: CGImage) async -> [CGRect] {
+        if let custom = customPanels[page] { return custom.isEmpty ? [PanelDetector.wholePage] : custom }
+        if let cached = panelCache[page] { return cached }
+        if let running = panelTasks[page] { return await running.value }
+        let task = Task { await findPanels(page, image: image) }
+        panelTasks[page] = task
+        let found = await task.value
+        panelTasks[page] = nil
+        return found
+    }
+
+    private func findPanels(_ page: Int, image: CGImage) async -> [CGRect] {
+        let direction = direction, book = book
+        // Panels that came inside the file (saved by Comic Viewer elsewhere, or ACBF frames) beat detection.
+        if !ignoredEmbedded.contains(page),
+           let embedded = await Task.detached(priority: .userInitiated, operation: { book.embeddedPanels(forPage: page) }).value {
+            let panels = embedded.isEmpty ? [PanelDetector.wholePage] : embedded
+            panelCache[page] = panels
+            return panels
+        }
+        // Claude is only asked when the reader presses "Ask Claude" on a page, and once per press.
+        let asked = requested.removeValue(forKey: page)
+        if asked == .claude {
+            if !claudeUnavailable, let key = ClaudeKey.stored {
+                let model = Prefs.claudePanelModel
+                pagesBeingRead += 1
+                defer { pagesBeingRead -= 1 }
+                do {
+                    let panels = try await ClaudePanelReader(apiKey: key, model: model).panels(in: image, direction: direction)
+                    // Kept exactly like panels set by hand: in the library, and in the comic file when the reader
+                    // saves edits there. So the page is asked about once, and the answer travels with the comic.
+                    let kept = panels == [PanelDetector.wholePage] ? [] : panels
+                    customPanels[page] = kept
+                    customSources[page] = .claude
+                    if let recordID { Library.shared.store?.setPanelOverride(kept, bookID: recordID, page: page, source: .claude) }
+                    fileSavePending = true
+                    if currentPages.contains(page) { panelNotice = nil }
+                    return panels
+                } catch {
+                    if case ClaudePanelReader.Failure.keyRejected = error { claudeUnavailable = true }
+                    if currentPages.contains(page) || claudeUnavailable { panelNotice = error.localizedDescription }
+                    // Carry on with what the app can find by itself.
+                }
+            }
+        }
+        // "Detect" in the editor uses the trained model; pages just turned to use whichever detector is switched on.
+        let method = asked != nil ? PanelDetector.Method.learned : Prefs.panelMethod
+        let found = await Task.detached(priority: .userInitiated) { PanelDetector.detect(in: image, direction: direction, method: method) }.value
+        panelCache[page] = found
+        return found
+    }
+
+    private func willAskClaude(about pages: [Int]) -> Bool {
+        guard !claudeUnavailable else { return false }
+        return pages.contains { requested[$0] == .claude && customPanels[$0] == nil && panelCache[$0] == nil }
+    }
+
     /// Panels of every page in the spread, in reading order, in the spread's unit coordinates.
     /// `pages` and `images` are in screen order (left to right).
     private func spreadPanels(pages: [Int], images: [CGImage]) async -> [CGRect] {
         let direction = direction
         var perPage: [[CGRect]] = []
-        for (page, image) in zip(pages, images) {
-            if let custom = customPanels[page] { perPage.append(custom.isEmpty ? [PanelDetector.wholePage] : custom); continue }
-            if let cached = panelCache[page] { perPage.append(cached); continue }
-            // Panels that came inside the file (saved by Comic Viewer elsewhere, or ACBF frames) beat detection.
-            let book = book
-            if !ignoredEmbedded.contains(page),
-               let embedded = await Task.detached(priority: .userInitiated, operation: { book.embeddedPanels(forPage: page) }).value {
-                let panels = embedded.isEmpty ? [PanelDetector.wholePage] : embedded
-                panelCache[page] = panels
-                perPage.append(panels)
-                continue
-            }
-            let found = await Task.detached(priority: .userInitiated) { PanelDetector.detect(in: image, direction: direction) }.value
-            panelCache[page] = found
-            perPage.append(found)
-        }
+        for (page, image) in zip(pages, images) { perPage.append(await pagePanels(page, image: image)) }
         // Facing pages are drawn at the same height, so widths are proportional to aspect ratios.
         let widths = images.map { CGFloat($0.width) / CGFloat($0.height) }
         let total = widths.reduce(0, +)
@@ -365,14 +448,27 @@ final class ReaderModel {
         panelsEdited(panels, selection: nil)
     }
 
+    /// Who set a page's panels, when they were set rather than detected: the reader by hand, or Claude.
+    /// Panels Claude read that the reader then changed count as set by hand.
+    func panelSource(of page: Int) -> PanelSource? {
+        // Changes being made right now count at once, before they are saved on leaving the page.
+        if isEditingPanels, editDirty, currentPages.contains(page) { return .hand }
+        return customPanels[page] != nil ? customSources[page] ?? .hand : embeddedSources[page]
+    }
+
     func removeAllPanels() { panelsEdited([], selection: nil) }
 
-    /// Throws away hand-drawn panels for the pages on screen and detects them again.
-    func redetectPanels() {
+    /// Throws away the saved panels for the pages on screen and finds them again, with the trained model on
+    /// this Mac or by sending the pages to Claude.
+    func redetectPanels(with detector: Detector = .onDevice) {
+        if detector == .claude { claudeUnavailable = false; panelNotice = nil }
         for page in currentPages {
             customPanels[page] = nil
             panelCache[page] = nil
             ignoredEmbedded.insert(page)
+            customSources[page] = nil
+            embeddedSources[page] = nil
+            requested[page] = detector
             if let recordID { Library.shared.store?.setPanelOverride(nil, bookID: recordID, page: page) }
         }
         fileSavePending = true
@@ -395,9 +491,40 @@ final class ReaderModel {
         }
         for (page, panels) in perPage {
             customPanels[page] = panels
+            customSources[page] = .hand
             if let recordID { Library.shared.store?.setPanelOverride(panels, bookID: recordID, page: page) }
         }
         fileSavePending = true
+    }
+
+    /// Saves every page's set panels (by hand or by Claude) to a file the reader chooses, in the same form
+    /// as the one kept inside a CBZ. The only way to get them out for a PDF or CBR, which can't hold them.
+    func exportPanels() {
+        commitPanelEdits()
+        var pages = book.storedPanels().filter { !ignoredEmbedded.contains($0.key) }
+        var who = book.storedPanelSources().filter { !ignoredEmbedded.contains($0.key) }
+        for (page, panels) in customPanels { pages[page] = panels; who[page] = customSources[page] ?? .hand }
+        guard !pages.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "No panels to export"
+            alert.informativeText = "No page of this comic has panels set by hand or read by Claude."
+            alert.runModal()
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = book.url.deletingPathExtension().lastPathComponent + " panels.json"
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var byName: [String: [CGRect]] = [:], sources: [String: PanelSource] = [:]
+        for (page, panels) in pages where (0..<book.pageCount).contains(page) {
+            byName[book.pageName(at: page)] = panels
+            sources[book.pageName(at: page)] = who[page]
+        }
+        do {
+            try PanelSidecar.encode(byName, sources: sources).write(to: url, options: .atomic)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 
     /// Writes every hand-set panel into the comic file, if the reader wants that and the format allows it,
@@ -415,12 +542,14 @@ final class ReaderModel {
         fileSavePending = false
         guard Prefs.panelStorageChoice == .file else { return }
         // What the file already holds, with this session's discards removed and everything set here on top.
-        let book = book, custom = customPanels, ignored = ignoredEmbedded, title = title
+        let book = book, custom = customPanels, sources = customSources, ignored = ignoredEmbedded, title = title
         Task.detached(priority: .utility) {
             var pages = book.storedPanels().filter { !ignored.contains($0.key) }
             pages.merge(custom) { _, new in new }
+            var who = book.storedPanelSources().filter { !ignored.contains($0.key) }
+            for page in custom.keys { who[page] = sources[page] ?? .hand }
             do {
-                try book.storePanels(pages)
+                try book.storePanels(pages, sources: who)
             } catch {
                 await MainActor.run {
                     let alert = NSAlert()

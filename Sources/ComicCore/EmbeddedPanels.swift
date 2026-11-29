@@ -1,10 +1,20 @@
 import CoreGraphics
 import Foundation
 
+/// Who set a page's saved panels.
+public enum PanelSource: String, Codable, Sendable {
+    /// Drawn or changed by the reader.
+    case hand
+    /// Read by Claude at the reader's request, and not changed since.
+    case claude
+}
+
 /// Panel information found inside a comic file.
 struct EmbeddedPanels {
     /// Saved by Comic Viewer: page file name → panels in unit coordinates.
     var sidecar: [String: [CGRect]] = [:]
+    /// The saved pages that weren't set by hand, and who set them.
+    var sidecarSources: [String: PanelSource] = [:]
     /// From an ACBF document: page file name (lowercased, no folder) → frames as pixel polygons.
     var acbf: [String: [[CGPoint]]] = [:]
 }
@@ -12,28 +22,36 @@ struct EmbeddedPanels {
 /// The small JSON file Comic Viewer adds to a CBZ (or folder) to keep hand-set panels with the comic:
 ///
 ///     { "version": 1, "generator": "Comic Viewer",
-///       "pages": { "Book/page-012.jpg": { "panels": [[x, y, width, height], …] } } }
+///       "pages": { "Book/page-012.jpg": { "panels": [[x, y, width, height], …], "source": "claude" } } }
 ///
+/// "source" is only written for panels Claude read; without it they were set by hand.
 /// Coordinates are fractions of the page (0…1, origin top left) and panels are in reading order.
 /// An empty list means the page is to be shown whole. Readers that don't know the file ignore it.
 public enum PanelSidecar {
     public static let fileName = "ComicViewerPanels.json"
 
     private struct Document: Codable {
-        struct Page: Codable { var panels: [[Double]] }
+        struct Page: Codable { var panels: [[Double]]; var source: String? }
         var version = 1
         var generator = "Comic Viewer"
         var pages: [String: Page]
     }
 
-    public static func encode(_ pages: [String: [CGRect]]) throws -> Data {
-        let document = Document(pages: pages.mapValues { panels in
+    public static func encode(_ pages: [String: [CGRect]], sources: [String: PanelSource] = [:]) throws -> Data {
+        let document = Document(pages: Dictionary(uniqueKeysWithValues: pages.map { name, panels in
             // Four decimals is a third of a pixel on a 3000-pixel page, and keeps the file small.
-            Document.Page(panels: panels.map { [$0.minX, $0.minY, $0.width, $0.height].map { (Double($0) * 10_000).rounded() / 10_000 } })
-        })
+            (name, Document.Page(panels: panels.map { [$0.minX, $0.minY, $0.width, $0.height].map { (Double($0) * 10_000).rounded() / 10_000 } },
+                                 source: sources[name] == .claude ? PanelSource.claude.rawValue : nil))
+        }))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         return try encoder.encode(document)
+    }
+
+    /// The pages of a saved file whose panels weren't set by hand.
+    public static func decodeSources(_ data: Data) -> [String: PanelSource] {
+        guard let document = try? JSONDecoder().decode(Document.self, from: data) else { return [:] }
+        return document.pages.compactMapValues { $0.source.flatMap(PanelSource.init(rawValue:)) }.filter { $0.value != .hand }
     }
 
     public static func decode(_ data: Data) -> [String: [CGRect]] {
