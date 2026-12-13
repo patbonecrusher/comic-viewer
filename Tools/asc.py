@@ -53,6 +53,8 @@ IOS = "--ios" in sys.argv
 if IOS:
     sys.argv.remove("--ios")
 PLATFORM = "IOS" if IOS else "MAC_OS"
+# Territories the app is withdrawn from (see cmd_price).
+NOT_SOLD_IN = {"CHN"}
 
 
 def _listing():
@@ -106,6 +108,11 @@ class ASC:
             try:
                 errs = r.json().get("errors", [])
                 msg = "; ".join(f"{e.get('title')}: {e.get('detail')}" for e in errs)
+                # The reasons a version can't be submitted come as associated errors, one per missing item.
+                for e in errs:
+                    for where, items in ((e.get("meta") or {}).get("associatedErrors") or {}).items():
+                        for item in items:
+                            msg += f"\n  - {where}: {item.get('detail') or item.get('title')}"
             except ValueError:
                 msg = r.text
             raise RuntimeError(f"{method} {path} → {r.status_code}: {msg}")
@@ -380,6 +387,14 @@ def cmd_price(asc):
         if "already exists" not in str(error):
             raise
         print("✓ availability already set for the app")
+    # China mainland asks for AI-content and security declarations that only the website can file.
+    rows = asc.all(f"https://api.appstoreconnect.apple.com/v2/appAvailabilities/{app['id']}/territoryAvailabilities", include="territory")
+    for row in rows:
+        territory = row["relationships"]["territory"]["data"]["id"]
+        if territory in NOT_SOLD_IN and row["attributes"]["available"]:
+            asc.call("PATCH", f"/territoryAvailabilities/{row['id']}",
+                     json={"data": {"type": "territoryAvailabilities", "id": row["id"], "attributes": {"available": False}}})
+            print(f"✓ no longer available in {territory}")
 
 
 def cmd_review_info(asc):
