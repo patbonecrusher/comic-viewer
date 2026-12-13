@@ -18,6 +18,11 @@ Marketing/listing.json (see the app-store-submit skill for the schema).
     Tools/asc.py profiles               enable iCloud on the App ID and fetch fresh provisioning profiles into Resources/
     Tools/asc.py all                    metadata + screenshots + build + price + review-info (no submit)
 
+Add --ios to any command to work on the iPhone/iPad version of the same app record instead of the macOS one:
+text from Marketing/listing-ios.json (only the keys that differ from listing.json), review notes from
+Marketing/review-notes-ios.md, screenshots from Marketing/ios/iphone-*.png (6.9") and Marketing/ios/ipad-*.png (13").
+`Tools/asc.py --ios add-version 1.4` adds the iOS platform (or a new iOS version) to the app.
+
 Auth: ASC_KEY_ID / ASC_ISSUER_ID env vars, key at ~/.appstoreconnect/private_keys/AuthKey_<id>.p8
 """
 import hashlib
@@ -44,12 +49,21 @@ def _bundle_id():
     die("set ASC_BUNDLE_ID or run from a project with Resources/Info.plist")
 
 
+IOS = "--ios" in sys.argv
+if IOS:
+    sys.argv.remove("--ios")
+PLATFORM = "IOS" if IOS else "MAC_OS"
+
+
 def _listing():
     p = ROOT / "Marketing/listing.json"
     if not p.exists():
         die("Marketing/listing.json not found (keys: description, promotionalText, keywords, supportUrl, "
             "marketingUrl, subtitle, privacyPolicyUrl, primaryCategory, secondaryCategory, copyright, reviewNotes)")
-    return json.loads(p.read_text())
+    listing = json.loads(p.read_text())
+    if IOS and (ROOT / "Marketing/listing-ios.json").exists():
+        listing.update(json.loads((ROOT / "Marketing/listing-ios.json").read_text()))
+    return listing
 
 
 BUNDLE_ID = _bundle_id()
@@ -148,8 +162,8 @@ def find_app(asc):
 
 
 def editable_version(asc, app_id, required=True):
-    """The macOS version that can still be edited (Prepare for Submission / Rejected / …)."""
-    versions = asc.get(f"/apps/{app_id}/appStoreVersions", **{"filter[platform]": "MAC_OS"})["data"]
+    """The version for the platform being worked on that can still be edited (Prepare for Submission / Rejected / …)."""
+    versions = asc.get(f"/apps/{app_id}/appStoreVersions", **{"filter[platform]": PLATFORM})["data"]
     editable = {"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED",
                 "WAITING_FOR_REVIEW", "INVALID_BINARY"}
     for v in versions:
@@ -157,7 +171,7 @@ def editable_version(asc, app_id, required=True):
             return v
     if not required:
         return None
-    die("no editable macOS version; create one in App Store Connect first (a released version is read-only — "
+    die(f"no editable {PLATFORM} version; create one in App Store Connect first (a released version is read-only — "
         "add a new version in App Store Connect to edit metadata or submit an update)")
 
 
@@ -178,12 +192,14 @@ def cmd_status(asc):
         a = v["attributes"]
         print(f"  version {a['versionString']} [{a['platform']}] {a['appStoreState']}")
     print("Builds:")
-    for b in asc.get("/builds", **{"filter[app]": app["id"], "sort": "-uploadedDate", "limit": 10})["data"]:
-        a = b["attributes"]
-        print(f"  {a['version']}  {a['processingState']}  uploaded {a['uploadedDate']}")
+    for platform in ("MAC_OS", "IOS"):
+        for b in asc.get("/builds", **{"filter[app]": app["id"], "filter[preReleaseVersion.platform]": platform,
+                                       "sort": "-uploadedDate", "limit": 5})["data"]:
+            a = b["attributes"]
+            print(f"  {a['version']} [{platform}]  {a['processingState']}  uploaded {a['uploadedDate']}")
     v = editable_version(asc, app["id"], required=False)
     if v is None:
-        print("No editable version (the released version is read-only; add a new version to ship an update).")
+        print(f"No editable {PLATFORM} version (the released version is read-only; add a new version to ship an update).")
         return
     loc = en_localization(asc, v["id"])
     filled = [k for k in ("description", "keywords", "supportUrl", "promotionalText") if loc["attributes"].get(k)]
@@ -238,17 +254,33 @@ def cmd_metadata(asc):
 
 
 def cmd_screenshots(asc, files):
-    files = [Path(f) for f in files] or sorted(ROOT.glob("Marketing/screenshot-*.png"))
+    """Replaces the screenshot sets. macOS: one desktop set. iOS: the 6.9" iPhone set and the 13" iPad set,
+    told apart by file name (iphone-*, ipad-*)."""
+    files = [Path(f) for f in files]
+    if IOS:
+        files = files or sorted(ROOT.glob("Marketing/ios/*.png"))
+        groups = {"APP_IPHONE_67": [f for f in files if f.name.startswith("iphone")],
+                  "APP_IPAD_PRO_3GEN_129": [f for f in files if f.name.startswith("ipad")]}
+    else:
+        groups = {"APP_DESKTOP": files or sorted(ROOT.glob("Marketing/screenshot-*.png"))}
     app = find_app(asc)
     v = editable_version(asc, app["id"])
     loc = en_localization(asc, v["id"])
     sets = asc.get(f"/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets")["data"]
-    sset = next((s for s in sets if s["attributes"]["screenshotDisplayType"] == "APP_DESKTOP"), None)
+    for display, group in groups.items():
+        if not group:
+            print(f"! no files for {display}")
+            continue
+        _upload_screenshots(asc, loc, sets, display, group)
+
+
+def _upload_screenshots(asc, loc, sets, display, files):
+    sset = next((s for s in sets if s["attributes"]["screenshotDisplayType"] == display), None)
     if sset:
         for old in asc.get(f"/appScreenshotSets/{sset['id']}/appScreenshots")["data"]:
             asc.call("DELETE", f"/appScreenshots/{old['id']}")
     else:
-        sset = asc.post("/appScreenshotSets", "appScreenshotSets", {"screenshotDisplayType": "APP_DESKTOP"},
+        sset = asc.post("/appScreenshotSets", "appScreenshotSets", {"screenshotDisplayType": display},
                         {"appStoreVersionLocalization": ref("appStoreVersionLocalizations", loc["id"])})
     for f in files:
         data = f.read_bytes()
@@ -267,7 +299,7 @@ def cmd_screenshots(asc, files):
         states = [s["attributes"]["assetDeliveryState"]["state"]
                   for s in asc.get(f"/appScreenshotSets/{sset['id']}/appScreenshots")["data"]]
         if all(s == "COMPLETE" for s in states):
-            print("✓ screenshots processed")
+            print(f"✓ {display} screenshots processed")
             return
         if any(s == "FAILED" for s in states):
             die(f"screenshot processing failed: {states}")
@@ -275,17 +307,29 @@ def cmd_screenshots(asc, files):
     print("screenshots still processing; check later with `status`")
 
 
+def cmd_add_version(asc, version):
+    """Adds a version for the platform being worked on; the first iOS one adds the iOS platform to the app."""
+    app = find_app(asc)
+    if editable_version(asc, app["id"], required=False):
+        die(f"there is already an editable {PLATFORM} version")
+    asc.post("/appStoreVersions", "appStoreVersions", {"platform": PLATFORM, "versionString": version},
+             {"app": ref("apps", app["id"])})
+    print(f"✓ added {PLATFORM} version {version}")
+
+
 def cmd_build(asc, version=None, build_number=None):
     app = find_app(asc)
     v = editable_version(asc, app["id"])
-    params = {"filter[app]": app["id"], "sort": "-uploadedDate", "filter[processingState]": "VALID"}
+    params = {"filter[app]": app["id"], "sort": "-uploadedDate", "filter[processingState]": "VALID",
+              "filter[preReleaseVersion.platform]": PLATFORM}
     if version:
         params["filter[preReleaseVersion.version]"] = version
     builds = asc.get("/builds", **params)["data"]
     if build_number:
         builds = [b for b in builds if b["attributes"]["version"] == str(build_number)]
     if not builds:
-        pending = asc.get("/builds", **{"filter[app]": app["id"], "sort": "-uploadedDate", "limit": 3})["data"]
+        pending = asc.get("/builds", **{"filter[app]": app["id"], "filter[preReleaseVersion.platform]": PLATFORM,
+                                        "sort": "-uploadedDate", "limit": 3})["data"]
         states = [f"{b['attributes']['version']}:{b['attributes']['processingState']}" for b in pending]
         die(f"no processed build yet (recent: {states}). Try again in a few minutes.")
     build = builds[0]
@@ -328,8 +372,14 @@ def cmd_price(asc):
             "included": [{"type": "territoryAvailabilities", "id": "${" + t["id"] + "}",
                           "attributes": {"available": True},
                           "relationships": {"territory": {"data": t}}} for t in territories]}
-    asc.call("POST", "https://api.appstoreconnect.apple.com/v2/appAvailabilities", json=body)
-    print(f"✓ available in {len(territories)} territories")
+    try:
+        asc.call("POST", "https://api.appstoreconnect.apple.com/v2/appAvailabilities", json=body)
+        print(f"✓ available in {len(territories)} territories")
+    except RuntimeError as error:
+        # Availability belongs to the app, not the platform: set once, it covers every platform added later.
+        if "already exists" not in str(error):
+            raise
+        print("✓ availability already set for the app")
 
 
 def cmd_review_info(asc):
@@ -358,8 +408,9 @@ def cmd_review_info(asc):
         else:
             die("no existing App Review contact found on another app; set REVIEW_FIRST_NAME/REVIEW_LAST_NAME/REVIEW_PHONE/REVIEW_EMAIL")
     notes = REVIEW_NOTES
-    if (ROOT / "Marketing/review-notes.md").exists():
-        notes = (ROOT / "Marketing/review-notes.md").read_text()
+    notes_file = ROOT / ("Marketing/review-notes-ios.md" if IOS else "Marketing/review-notes.md")
+    if notes_file.exists():
+        notes = notes_file.read_text()
     attrs = {**contact, "demoAccountRequired": False, "notes": notes[:4000]}
     existing = asc.get(f"/appStoreVersions/{v['id']}/appStoreReviewDetail")["data"]
     if existing:
@@ -372,8 +423,9 @@ def cmd_review_info(asc):
 def cmd_submit(asc):
     app = find_app(asc)
     v = editable_version(asc, app["id"])
-    open_subs = asc.get("/reviewSubmissions", **{"filter[app]": app["id"], "filter[state]": "READY_FOR_REVIEW,UNRESOLVED_ISSUES"})["data"]
-    sub = open_subs[0] if open_subs else asc.post("/reviewSubmissions", "reviewSubmissions", {"platform": "MAC_OS"}, {"app": ref("apps", app["id"])})
+    open_subs = asc.get("/reviewSubmissions", **{"filter[app]": app["id"], "filter[state]": "READY_FOR_REVIEW,UNRESOLVED_ISSUES",
+                                                   "filter[platform]": PLATFORM})["data"]
+    sub = open_subs[0] if open_subs else asc.post("/reviewSubmissions", "reviewSubmissions", {"platform": PLATFORM}, {"app": ref("apps", app["id"])})
     asc.post("/reviewSubmissionItems", "reviewSubmissionItems", relationships={
         "reviewSubmission": ref("reviewSubmissions", sub["id"]),
         "appStoreVersion": ref("appStoreVersions", v["id"]),
@@ -446,6 +498,8 @@ def main():
         cmd_review_info(asc)
     elif cmd == "submit":
         cmd_submit(asc)
+    elif cmd == "add-version":
+        cmd_add_version(asc, *rest)
     elif cmd == "profiles":
         cmd_profiles(asc)
     elif cmd == "all":

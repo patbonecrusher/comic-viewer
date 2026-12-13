@@ -73,6 +73,8 @@ enum Prefs {
     /// Whether a key is in the keychain, so views can tell without reading the keychain each time they draw.
     static let claudeKeySet = "claudeKeySet"
     static let claudeModel = "claudeModel"
+    /// Set once the reader has agreed to pages being sent to Anthropic when they press Ask Claude.
+    static let claudeConsent = "claudeConsent"
     static var claudePanelModel: ClaudePanelReader.Model {
         ClaudePanelReader.Model(rawValue: UserDefaults.standard.string(forKey: claudeModel) ?? "") ?? .haiku
     }

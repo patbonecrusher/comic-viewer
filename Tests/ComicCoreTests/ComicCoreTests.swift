@@ -351,6 +351,25 @@ final class ComicCoreTests: XCTestCase {
         XCTAssertEqual(after.page, 4)
         XCTAssertTrue(after.finished)
         XCTAssertEqual(after.title, "Chapter One")
+
+        // Panels arranged on the Mac reach the phone without the comic being sent again, with who set them.
+        let drawn = [CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.25), CGRect(x: 0.1, y: 0.4, width: 0.8, height: 0.5)]
+        mac.setPanelOverride(drawn, bookID: after.id!, page: 1)
+        mac.setPanelOverride([], bookID: after.id!, page: 2, source: .claude)
+        XCTAssertTrue(sync.sync(store: mac, folderID: macFolder.id!, root: macRoot).panelBooks.isEmpty)
+        XCTAssertEqual(sync.sync(store: phone, folderID: phoneFolder.id!, root: phoneRoot).panelBooks, [onPhone.id!])
+        XCTAssertEqual(phone.panelOverrides(bookID: onPhone.id!), [1: drawn, 2: []])
+        XCTAssertEqual(phone.panelSources(bookID: onPhone.id!), [1: .hand, 2: .claude])
+        // Settled: neither side has anything more to take.
+        XCTAssertTrue(sync.sync(store: phone, folderID: phoneFolder.id!, root: phoneRoot).panelBooks.isEmpty)
+        XCTAssertTrue(sync.sync(store: mac, folderID: macFolder.id!, root: macRoot).panelBooks.isEmpty)
+        // A page sent back to detection on the Mac goes back on the phone too.
+        Thread.sleep(forTimeInterval: 0.01)
+        mac.setPanelOverride(nil, bookID: after.id!, page: 1)
+        _ = sync.sync(store: mac, folderID: macFolder.id!, root: macRoot)
+        XCTAssertEqual(sync.sync(store: phone, folderID: phoneFolder.id!, root: phoneRoot).panelBooks, [onPhone.id!])
+        XCTAssertEqual(phone.panelOverrides(bookID: onPhone.id!), [2: []])
+        XCTAssertEqual(mac.panelOverrides(bookID: after.id!), [2: []])
     }
 
     func testRenamedFileKeepsItsRecord() throws {

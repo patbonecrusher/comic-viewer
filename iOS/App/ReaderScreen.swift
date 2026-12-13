@@ -11,6 +11,7 @@ struct ReaderScreen: View {
     @AppStorage(MobilePrefs.fitWidthInLandscape) private var fitWidthInLandscape = true
     @AppStorage(MobilePrefs.pageBeforePanels) private var pageBeforePanels = false
     @AppStorage(MobilePrefs.pageAfterPanels) private var pageAfterPanels = false
+    @AppStorage(MobilePrefs.learnedPanels) private var learnedPanels = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -42,6 +43,7 @@ struct ReaderScreen: View {
         .preferredColorScheme(.dark)
         .onChange(of: pageBeforePanels) { state.readingOptionsChanged() }
         .onChange(of: pageAfterPanels) { state.readingOptionsChanged() }
+        .onChange(of: learnedPanels) { state.panelMethodChanged() }
         .onDisappear { state.saveProgress() }
     }
 
@@ -74,6 +76,7 @@ struct ReaderScreen: View {
                 Section("Reading Panel by Panel") {
                     Toggle("Whole Page Before Its Panels", isOn: $pageBeforePanels)
                     Toggle("Whole Page After Its Panels", isOn: $pageAfterPanels)
+                    Toggle("New Panel Detection (Experimental)", isOn: $learnedPanels)
                 }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3)

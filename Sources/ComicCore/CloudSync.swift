@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 
 /// Shares what a device knows about the comics kept in the app's iCloud Drive folder with the
-/// reader's other devices: a small cover and how far each comic has been read.
+/// reader's other devices: a small cover, how far each comic has been read, and the panels set for it.
 ///
 /// A comic that is in iCloud but was never downloaded to a device can't be opened there, so that
 /// device knows nothing about it but its file name. A device that does have the file writes two small
@@ -12,12 +12,28 @@ import ImageIO
 /// Other devices read them, so the comic is listed with its cover and progress before it is fetched,
 /// and a comic read on one device continues from the same page on another. The newest reading
 /// position wins.
+///
+/// Panels set by hand (or read by Claude) travel the same way, in `<key>.panels.json`, so arranging
+/// them on one device shows on the others without the comic itself being sent again. This is the only
+/// way they travel for a PDF or CBR, which can't hold them. The newest arrangement of a comic wins whole.
 public struct CloudSync: Sendable {
     public struct Result: Sendable {
         /// Comics whose record on this device changed.
         public var changed = 0
         /// Some of the other devices' files are still on their way down; worth another pass shortly.
         public var pending = false
+        /// Comics whose set panels were replaced by another device's.
+        public var panelBooks: Set<Int64> = []
+    }
+
+    /// Posted on the main queue after a sync replaced some comics' panels; `object` is the `Set<Int64>` of their ids.
+    public static let panelsArrived = Notification.Name("ComicViewerCloudPanelsArrived")
+
+    private struct Panels: Codable {
+        struct Page: Codable { var panels: [[Double]]; var source: String? }
+        var changedAt: Date
+        /// Page number from 0, as text → its panels as [x, y, width, height] fractions of the page.
+        var pages: [String: Page]
     }
 
     private struct State: Codable, Equatable {
@@ -128,6 +144,43 @@ public struct CloudSync: Sendable {
                 }
             }
 
+            // The panels set for it: take a newer arrangement, or share this device's.
+            let panelsURL = directory.appendingPathComponent(key + ".panels.json")
+            var theirs: Panels?
+            let panelsAway = !here.contains(panelsURL.lastPathComponent) && away.contains(panelsURL.lastPathComponent)
+            if here.contains(panelsURL.lastPathComponent) {
+                theirs = (try? Data(contentsOf: panelsURL)).flatMap { try? decoder.decode(Panels.self, from: $0) }
+            } else if panelsAway {
+                try? files.startDownloadingUbiquitousItem(at: panelsURL)
+                result.pending = true
+            }
+            var panelsAt = store.panelsChangedAt(bookID: id)
+            if let theirs, theirs.changedAt.timeIntervalSince(panelsAt ?? .distantPast) > 0.002 {
+                var pages: [Int: [CGRect]] = [:], sources: [Int: PanelSource] = [:]
+                for (name, page) in theirs.pages {
+                    guard let index = Int(name), index >= 0 else { continue }
+                    pages[index] = page.panels.filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+                    if page.source == PanelSource.claude.rawValue { sources[index] = .claude }
+                }
+                store.replacePanelOverrides(bookID: id, pages: pages, sources: sources, changedAt: theirs.changedAt)
+                result.panelBooks.insert(id)
+            } else if !panelsAway {
+                let mine = store.panelOverrides(bookID: id)
+                // Panels set before this existed have no date: they count as set now.
+                if panelsAt == nil, !mine.isEmpty {
+                    panelsAt = Date()
+                    store.stampPanels(bookID: id, at: panelsAt!)
+                }
+                if let panelsAt, theirs.map({ panelsAt.timeIntervalSince($0.changedAt) > 0.002 }) ?? true {
+                    let who = store.panelSources(bookID: id)
+                    let document = Panels(changedAt: panelsAt, pages: Dictionary(uniqueKeysWithValues: mine.map { page, panels in
+                        (String(page), Panels.Page(panels: panels.map { [$0.minX, $0.minY, $0.width, $0.height].map { (Double($0) * 10_000).rounded() / 10_000 } },
+                                                   source: who[page] == .claude ? PanelSource.claude.rawValue : nil))
+                    }))
+                    if let data = try? encoder.encode(document) { try? data.write(to: panelsURL, options: .atomic) }
+                }
+            }
+
             // Tell the other devices what this one knows. Only a device that has opened the file knows anything.
             guard book.downloaded, book.pageCount > 0 else { continue }
             if !here.contains(coverURL.lastPathComponent), !away.contains(coverURL.lastPathComponent), files.fileExists(atPath: localCover.path) {
@@ -149,7 +202,7 @@ public struct CloudSync: Sendable {
     /// Forgets what was shared about a comic, for when it is deleted or moved out of iCloud.
     public func forget(relativePath: String) {
         let key = Self.key(forRelativePath: relativePath)
-        for name in [key + ".json", key + ".jpg"] { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+        for name in [key + ".json", key + ".jpg", key + ".panels.json"] { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
     }
 
     /// Covers travel small: a few tens of kilobytes each, so a big collection costs little iCloud space.

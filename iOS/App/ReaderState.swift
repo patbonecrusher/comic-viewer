@@ -26,6 +26,9 @@ enum MobilePrefs {
     static let fitWidthInLandscape = "fitWidthInLandscape"
     static var wholePageBeforePanels: Bool { UserDefaults.standard.bool(forKey: pageBeforePanels) }
     static var wholePageAfterPanels: Bool { UserDefaults.standard.bool(forKey: pageAfterPanels) }
+    /// The same key as on the Mac: find panels with the trained model instead of by the gutters.
+    static let learnedPanels = "learnedPanels"
+    static var panelMethod: PanelDetector.Method { UserDefaults.standard.bool(forKey: learnedPanels) ? .learned : .gutters }
 }
 
 /// One comic being read.
@@ -71,6 +74,7 @@ final class ReaderState: Identifiable {
     @ObservationIgnored private var sizeScan: Task<Void, Never>?
     @ObservationIgnored private var panelCache: [Int: [CGRect]] = [:]
     @ObservationIgnored private var customPanels: [Int: [CGRect]] = [:]
+    @ObservationIgnored private var panelsWatch: NSObjectProtocol?
     @ObservationIgnored private var inFlight: [Int: Task<CGImage?, Never>] = [:]
     @ObservationIgnored private let pageCache = NSCache<NSNumber, ImageBox>()
     private nonisolated static let maxPagePixels = 3072
@@ -88,6 +92,16 @@ final class ReaderState: Identifiable {
         spreadIndex = SpreadBuilder.index(of: min(max(0, page), max(0, book.pageCount - 1)), in: spreads)
         showCurrent()
         saveProgress()
+        // Panels arranged on another device arrive through iCloud while the comic is open.
+        panelsWatch = NotificationCenter.default.addObserver(forName: CloudSync.panelsArrived, object: nil, queue: .main) { [weak self] note in
+            let books = note.object as? Set<Int64> ?? []
+            MainActor.assumeIsolated {
+                guard let self, let recordID = self.recordID, books.contains(recordID), let store = MobileLibrary.shared.store else { return }
+                self.customPanels = store.panelOverrides(bookID: recordID)
+                self.panelCache = [:]
+                self.showCurrent()
+            }
+        }
     }
 
     // MARK: Where we are
@@ -194,6 +208,12 @@ final class ReaderState: Identifiable {
 
     // MARK: Showing pages
 
+    /// The detector was switched: forget what the other one found and look again.
+    func panelMethodChanged() {
+        panelCache = [:]
+        showCurrent()
+    }
+
     private func showCurrent() {
         generation += 1
         let token = generation
@@ -290,7 +310,8 @@ final class ReaderState: Identifiable {
                 perPage.append(panels)
                 continue
             }
-            let found = await Task.detached(priority: .userInitiated) { PanelDetector.detect(in: image, direction: direction) }.value
+            let method = MobilePrefs.panelMethod
+            let found = await Task.detached(priority: .userInitiated) { PanelDetector.detect(in: image, direction: direction, method: method) }.value
             panelCache[page] = found
             perPage.append(found)
         }

@@ -465,6 +465,7 @@ final class Library {
             let sync = CloudSync(container: cloudFolder.deletingLastPathComponent())
             let result = await Task.detached(priority: .utility) { sync.sync(store: store, folderID: folderID, root: cloudFolder) }.value
             if result.changed > 0 { coverGeneration += 1; reload() }
+            if !result.panelBooks.isEmpty { NotificationCenter.default.post(name: CloudSync.panelsArrived, object: result.panelBooks) }
             // Files from other devices that were still coming down: look again shortly.
             if result.pending, retries > 0, !Task.isCancelled { scheduleCloudSync(after: 4, retries: retries - 1) }
         }

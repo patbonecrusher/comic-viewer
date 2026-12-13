@@ -189,6 +189,10 @@ public final class LibraryStore: @unchecked Sendable {
             // Who set a page's panels: null for the reader, "claude" for panels Claude read.
             try db.alter(table: "panelOverride") { t in t.add(column: "source", .text) }
         }
+        migrator.registerMigration("v9-panels-stamp") { db in
+            // When a comic's set panels last changed, so the newest arrangement wins between devices.
+            try db.alter(table: "book") { t in t.add(column: "panelsChangedAt", .datetime) }
+        }
         try migrator.migrate(database)
     }
 
@@ -485,9 +489,34 @@ public final class LibraryStore: @unchecked Sendable {
         return result
     }
 
+    /// When the comic's set panels last changed on any device; nil when they never have.
+    public func panelsChangedAt(bookID: Int64) -> Date? {
+        (try? database.read { try Date.fetchOne($0, sql: "SELECT panelsChangedAt FROM book WHERE id = ?", arguments: [bookID]) }) ?? nil
+    }
+
+    /// Marks the comic's set panels as last changed at a moment, without changing them.
+    public func stampPanels(bookID: Int64, at date: Date) {
+        try? database.write { try $0.execute(sql: "UPDATE book SET panelsChangedAt = ? WHERE id = ?", arguments: [date, bookID]) }
+    }
+
+    /// Replaces every set panel of a comic with another device's arrangement, made at `changedAt`.
+    public func replacePanelOverrides(bookID: Int64, pages: [Int: [CGRect]], sources: [Int: PanelSource], changedAt: Date) {
+        try? database.write { db in
+            try db.execute(sql: "DELETE FROM panelOverride WHERE bookID = ?", arguments: [bookID])
+            for (page, panels) in pages {
+                let values = panels.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] }
+                let json = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+                try db.execute(sql: "INSERT INTO panelOverride (bookID, page, rects, source) VALUES (?, ?, ?, ?)",
+                               arguments: [bookID, page, json, sources[page] == .claude ? PanelSource.claude.rawValue : nil])
+            }
+            try db.execute(sql: "UPDATE book SET panelsChangedAt = ? WHERE id = ?", arguments: [changedAt, bookID])
+        }
+    }
+
     /// Saves the panels set for a page, by hand unless said otherwise; nil goes back to automatic detection.
     public func setPanelOverride(_ panels: [CGRect]?, bookID: Int64, page: Int, source: PanelSource = .hand) {
         try? database.write { db in
+            try db.execute(sql: "UPDATE book SET panelsChangedAt = ? WHERE id = ?", arguments: [Date(), bookID])
             guard let panels else {
                 return try db.execute(sql: "DELETE FROM panelOverride WHERE bookID = ? AND page = ?", arguments: [bookID, page])
             }

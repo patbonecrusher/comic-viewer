@@ -1,0 +1,7 @@
+# App Review notes (iPhone and iPad)
+
+1. Purpose and audience: Comic Viewer is a reader for comic files the user already owns (CBZ, CBR, PDF). It shows comics page by page or panel by panel, and keeps a library with covers and reading progress. It is the iPhone and iPad companion of the Mac app on the same App Store record.
+2. Setup and access: no account or login. The app contains no comics. To test, copy any CBZ, CBR or PDF comic into the app with the Files app (On My iPhone > Comic Viewer), or tap + in the library and pick a file. Tap a comic to open it. Tap the right side of the page to go forward, the left to go back, the middle to show the controls. The grid button in the top bar turns panel-by-panel reading on and off.
+3. External services: none besides iCloud Drive (Apple). The app's own iCloud Drive folder holds comics the user puts there, plus small files with covers, reading positions and panel arrangements, so they follow the user to their other devices. The developer runs no servers and receives no data. No analytics, payments, advertising or AI services in the iOS app.
+4. Regional differences: none. English only.
+5. Regulated industry / third-party material: not applicable. All code and artwork are original. Screenshots show public-domain comics (Amazing-Man Comics, Centaur Publications, 1939-1942; Buster Brown, 1904; Bringing Up Father, 1919; Foxy Grandpa, 1905-1908).

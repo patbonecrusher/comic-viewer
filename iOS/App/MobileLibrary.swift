@@ -11,6 +11,8 @@ final class MobileLibrary {
 
     private(set) var books: [LibraryBook] = []
     private(set) var downloading: Set<Int64> = []
+    /// How much of each comic being fetched has arrived, 0…1, once iCloud says.
+    private(set) var downloadProgress: [Int64: Double] = [:]
     private(set) var isScanning = false
     private(set) var cloudAvailable = false
     /// Goes up when covers arrive from another device, so cells showing a blank cover look again.
@@ -161,6 +163,7 @@ final class MobileLibrary {
                 coverGeneration += 1
                 reload()
             }
+            if !result.panelBooks.isEmpty { NotificationCenter.default.post(name: CloudSync.panelsArrived, object: result.panelBooks) }
             // Covers and positions from other devices that were still coming down: look again shortly.
             if result.pending, retries > 0, !Task.isCancelled { scheduleCloudSync(after: 3, retries: retries - 1) }
         }
@@ -261,7 +264,9 @@ final class MobileLibrary {
                 return false
             }
             downloading.insert(id)
+            defer { downloadProgress[id] = nil }
             while downloading.contains(id), !LibraryStore.isDownloaded(url) {
+                if let fraction = fractionDownloaded(of: url), fraction != downloadProgress[id] { downloadProgress[id] = fraction }
                 try? await Task.sleep(for: .milliseconds(400))
             }
             guard downloading.remove(id) != nil else { return false }      // cancelled
@@ -271,6 +276,19 @@ final class MobileLibrary {
         covers.removeObject(forKey: id as NSNumber)
         reload()
         return true
+    }
+
+    /// What iCloud reports as fetched of a file, 0…1. Only the watch on the iCloud folder knows.
+    private func fractionDownloaded(of url: URL) -> Double? {
+        guard let query = cloudWatch else { return nil }
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        let path = url.standardizedFileURL.path
+        for case let item as NSMetadataItem in query.results {
+            guard (item.value(forAttribute: NSMetadataItemURLKey) as? URL)?.standardizedFileURL.path == path else { continue }
+            return (item.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? Double).map { min(1, max(0, $0 / 100)) }
+        }
+        return nil
     }
 
     func cancelDownload(_ book: LibraryBook) {

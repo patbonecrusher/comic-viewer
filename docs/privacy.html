@@ -9,6 +9,7 @@
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0e0b16; color: #f1edf7; line-height: 1.7; margin: 0; padding: 3rem 1.5rem; }
         main { max-width: 680px; margin: 0 auto; }
         h1 { letter-spacing: -0.02em; }
+        h2 { font-size: 1.15rem; margin-top: 2rem; }
         p, li { color: #c9c2d8; }
         a { color: #ff8c42; }
     </style>
@@ -16,15 +17,21 @@
 <body>
 <main>
     <h1>Privacy Policy</h1>
-    <p><strong>Comic Viewer</strong> does not collect, store, or transmit any personal data.</p>
+    <p><strong>Comic Viewer</strong> (for Mac, iPhone and iPad) does not collect any data. Its developer runs no servers and never receives your comics, your reading history or anything else about you.</p>
     <ul>
         <li>The app has no accounts, analytics, telemetry, or advertising.</li>
-        <li>The app runs inside the macOS App Sandbox and only accesses files you explicitly open or save. Nothing leaves your Mac.</li>
-                <li>Preferences (such as your background choice) are stored locally in the app's own container.</li>
+        <li>The app runs inside the system sandbox and only accesses files you explicitly open, save or add to it.</li>
+        <li>Preferences, your library and your panel edits are stored on your device in the app's own container.</li>
     </ul>
-    <p>Because nothing is collected, there is nothing to share with third parties and nothing to request or delete.</p>
+    <h2>When something leaves your device</h2>
+    <p>Only in these two cases, and only if you choose them:</p>
+    <ul>
+        <li><strong>iCloud Drive.</strong> If you keep comics in the app's iCloud Drive folder, Apple stores them in your own iCloud account, together with small files holding covers, reading positions and panel edits, so they appear on your other devices. This is covered by Apple's privacy policy. The developer has no access to it.</li>
+        <li><strong>Ask Claude (Mac, optional, with your own Anthropic API key).</strong> Comic Viewer does not include access to Claude. If you enter an API key from your own Anthropic account in Settings and press <em>Ask Claude</em> on a page in the panel editor, a picture of that page is sent to Anthropic's API using your key, and the positions of its panels come back. The app asks for your agreement the first time. A page is sent only when you press the button for it; nothing is sent in the background. Anthropic handles the request under <a href="https://www.anthropic.com/legal/privacy">its own privacy policy</a> and the terms of your Anthropic account, and bills that account. Your key is kept in your Mac's keychain and is sent only to Anthropic. Remove the key in Settings to turn the feature off.</li>
+    </ul>
+    <p>Because the developer collects nothing, there is nothing for the developer to share, sell, or delete on request. For data held in your iCloud or Anthropic accounts, use those accounts' own controls.</p>
     <p>Questions: <a href="https://github.com/patbonecrusher/comic-viewer/issues">open an issue on GitHub</a>.</p>
-    <p><em>Last updated: November 13, 2026</em></p>
+    <p><em>Last updated: December 12, 2026</em></p>
     <p><a href="index.html">← Back to Comic Viewer</a></p>
 </main>
 </body>

@@ -9,10 +9,10 @@ Native macOS app (Swift, SwiftUI/AppKit). Sandboxed, no accounts, no telemetry.
 - **Panel by panel on the Mac.** Most Mac comic readers show whole pages. Comic Viewer steps through a page one panel
   at a time, which makes comics comfortable on a laptop screen.
 - **Works on the comics you already own.** Panels are found on your Mac from the page artwork, so any CBZ, CBR or PDF
-  works: no store, no special format, nothing uploaded.
+  works: no store, no special format, and no page leaves your Mac to do it.
 - **You can fix what it gets wrong.** Every page has a panel editor, and corrections can be saved inside the CBZ so
   they travel with the comic.
-- **Free and open.** No subscription, account, ads or network access; MIT licensed.
+- **Free and open.** No subscription, account or ads; MIT licensed. The only network use is optional: iCloud Drive for your own comics, and Anthropic's API if you add your own key for the Ask Claude button in the panel editor.
 
 ## Features
 

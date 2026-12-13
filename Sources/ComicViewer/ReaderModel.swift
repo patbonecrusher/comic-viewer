@@ -63,6 +63,7 @@ final class ReaderModel {
     /// Why Claude's panels are missing for the page on screen, when they are.
     private(set) var panelNotice: String?
     private var editDirty = false
+    @ObservationIgnored private var panelsWatch: NSObjectProtocol?
     /// Pages whose panels from the file were discarded this session ("Detect Again").
     @ObservationIgnored private var ignoredEmbedded: Set<Int> = []
     @ObservationIgnored private var fileSavePending = false
@@ -104,6 +105,11 @@ final class ReaderModel {
             let pages = await Task.detached(priority: .utility) { book.storedPanelSources() }.value
             guard let self else { return }
             embeddedSources = pages.filter { !self.ignoredEmbedded.contains($0.key) }
+        }
+        // Panels arranged on another device arrive through iCloud while the comic is open.
+        panelsWatch = NotificationCenter.default.addObserver(forName: CloudSync.panelsArrived, object: nil, queue: .main) { [weak self] note in
+            let books = note.object as? Set<Int64> ?? []
+            MainActor.assumeIsolated { self?.panelsArrived(for: books) }
         }
         if layout == .double { scanSizes() }
         saveProgress()
@@ -359,6 +365,7 @@ final class ReaderModel {
                     customPanels[page] = kept
                     customSources[page] = .claude
                     if let recordID { Library.shared.store?.setPanelOverride(kept, bookID: recordID, page: page, source: .claude) }
+                    Library.shared.scheduleCloudSync()
                     fileSavePending = true
                     if currentPages.contains(page) { panelNotice = nil }
                     return panels
@@ -448,6 +455,14 @@ final class ReaderModel {
         panelsEdited(panels, selection: nil)
     }
 
+    private func panelsArrived(for books: Set<Int64>) {
+        guard let recordID, books.contains(recordID), let store = Library.shared.store else { return }
+        customPanels = store.panelOverrides(bookID: recordID)
+        customSources = store.panelSources(bookID: recordID)
+        // Work in progress on the page being edited is left alone; it is saved over the arrival when done.
+        if !isEditingPanels { showCurrent() }
+    }
+
     /// Who set a page's panels, when they were set rather than detected: the reader by hand, or Claude.
     /// Panels Claude read that the reader then changed count as set by hand.
     func panelSource(of page: Int) -> PanelSource? {
@@ -458,9 +473,29 @@ final class ReaderModel {
 
     func removeAllPanels() { panelsEdited([], selection: nil) }
 
+    /// Asks, the first time, whether pages may go to Anthropic. Nothing is sent before the reader agrees.
+    private func agreesToSendPages() -> Bool {
+        if UserDefaults.standard.bool(forKey: Prefs.claudeConsent) { return true }
+        let alert = NSAlert()
+        alert.messageText = "Send this page to Anthropic?"
+        alert.informativeText = """
+            Ask Claude sends a picture of the page on screen to Anthropic, the company that makes Claude, using the \
+            Anthropic API key you entered in Settings. Anthropic handles it under its own terms and privacy policy \
+            and bills your Anthropic account. Comic Viewer’s developer never receives your pages or your key.
+
+            Only the page you press Ask Claude on is sent, and only when you press it.
+            """
+        alert.addButton(withTitle: "Send Page")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        UserDefaults.standard.set(true, forKey: Prefs.claudeConsent)
+        return true
+    }
+
     /// Throws away the saved panels for the pages on screen and finds them again, with the trained model on
     /// this Mac or by sending the pages to Claude.
     func redetectPanels(with detector: Detector = .onDevice) {
+        if detector == .claude, !agreesToSendPages() { return }
         if detector == .claude { claudeUnavailable = false; panelNotice = nil }
         for page in currentPages {
             customPanels[page] = nil
@@ -473,6 +508,7 @@ final class ReaderModel {
         }
         fileSavePending = true
         editDirty = false
+        Library.shared.scheduleCloudSync()
         showCurrent()
     }
 
@@ -495,6 +531,7 @@ final class ReaderModel {
             if let recordID { Library.shared.store?.setPanelOverride(panels, bookID: recordID, page: page) }
         }
         fileSavePending = true
+        Library.shared.scheduleCloudSync()
     }
 
     /// Saves every page's set panels (by hand or by Claude) to a file the reader chooses, in the same form

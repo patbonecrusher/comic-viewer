@@ -66,10 +66,16 @@ struct SettingsView: View {
                     }
                 }
             } header: {
-                Text("Panels read by Claude")
+                Text("Panels read by Claude (optional, with your own Anthropic API key)")
             } footer: {
-                Text("Optional. With a key here, the panel editor gets an Ask Claude button next to Detect. Pressing it sends the page on screen to Anthropic with your own API key, which you pay for: roughly a tenth of a cent a page with Haiku, several cents with the larger models. Pages are never sent unless you press it. The answer is saved the same way as panels you set by hand. The key is stored in your keychain.")
-                    .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Comic Viewer works fully without this, and does not include access to Claude. If you have your own Anthropic account, you can enter its API key here; the panel editor then gets an Ask Claude button next to Detect. Pressing it sends the page on screen to Anthropic with your key, and Anthropic bills your account: roughly a tenth of a cent a page with Haiku, several cents with the larger models. Pages are never sent unless you press the button. The answer is saved the same way as panels you set by hand. The key is stored in your keychain and goes nowhere but Anthropic.")
+                    HStack(spacing: 12) {
+                        Link("Get an API key", destination: URL(string: "https://console.anthropic.com/settings/keys")!)
+                        Link("Anthropic’s privacy policy", destination: URL(string: "https://www.anthropic.com/legal/privacy")!)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
             Section("Appearance") {
                 Picker("Background", selection: $background) {
@@ -79,7 +85,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 760)
+        .frame(width: 480, height: 820)
         .onAppear {
             apiKey = ClaudeKey.stored ?? ""
             claudeKeySet = !apiKey.isEmpty

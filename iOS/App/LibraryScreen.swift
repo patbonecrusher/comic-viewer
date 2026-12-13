@@ -123,7 +123,8 @@ struct LibraryScreen: View {
                 ForEach(books) { book in
                     Button { open(book) } label: {
                         BookCell(book: book, showSeries: series == nil,
-                                 isBusy: book.id.map { library.downloading.contains($0) || opening == $0 } ?? false)
+                                 isBusy: book.id.map { library.downloading.contains($0) || opening == $0 } ?? false,
+                                 downloaded: book.id.flatMap { library.downloadProgress[$0] })
                     }
                     .buttonStyle(.plain)
                     .contextMenu { menu(for: book) }
@@ -230,10 +231,12 @@ private struct BookCell: View {
     let book: LibraryBook
     let showSeries: Bool
     let isBusy: Bool
+    /// How much of the comic has come down from iCloud, 0…1, while it is being fetched and iCloud says.
+    var downloaded: Double?
     @State private var cover: UIImage?
 
     private var subtitle: String {
-        if isBusy, !book.downloaded { return "Downloading…" }
+        if isBusy, !book.downloaded { return downloaded.map { "Downloading… \(Int(($0 * 100).rounded()))%" } ?? "Downloading…" }
         var parts: [String] = []
         if showSeries, !book.series.isEmpty, book.series != book.title { parts.append(book.series) }
         if let label = book.issueLabel { parts.append(label) }
@@ -265,7 +268,12 @@ private struct BookCell: View {
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
             .shadow(color: .black.opacity(0.15), radius: 3, y: 2)
             .overlay(alignment: .topLeading) {
-                if isBusy {
+                if isBusy, let downloaded {
+                    ProgressView(value: downloaded).progressViewStyle(.circular)
+                        .padding(6).background(.ultraThinMaterial, in: Circle()).padding(5)
+                        .accessibilityLabel("Downloading")
+                        .accessibilityValue("\(Int((downloaded * 100).rounded())) percent")
+                } else if isBusy {
                     ProgressView().padding(6).background(.ultraThinMaterial, in: Circle()).padding(5)
                 } else if !book.downloaded {
                     Image(systemName: "icloud.and.arrow.down").font(.footnote).padding(5)
